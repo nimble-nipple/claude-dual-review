@@ -1,0 +1,181 @@
+#!/bin/bash
+# dual-review: send one review to Codex and Gemini at the same time.
+#
+#   dual-review plan|code|round2|ask <pack-file>
+#
+# Run it from inside the repo being reviewed. <pack-file> holds the review material
+# (see PROCESS.md): the intent, then the plan, the diff, or the question.
+#
+# Both reviewers work in a throwaway copy of the repo that leaves out everything git
+# ignores (no ignored .env files, no node_modules), env files even when tracked, and
+# symlinks. The copy is deleted when they finish, so nothing they do there reaches the
+# real repo. It is a guard against accidents, not a jail: see README.md.
+
+set -u
+
+die() { echo "dual-review: $*" >&2; exit 2; }
+
+mode="${1:-}"
+pack="${2:-}"
+case "$mode" in
+  plan)   prompt_name="plan-review.md" ;;
+  code)   prompt_name="code-review.md" ;;
+  round2) prompt_name="round-two.md" ;;
+  ask)    prompt_name="ask.md" ;;
+  *)      die "usage: dual-review plan|code|round2|ask <pack-file>" ;;
+esac
+[ -n "$pack" ] && [ -f "$pack" ] && [ -r "$pack" ] && [ -s "$pack" ] ||
+  die "the pack file is missing, empty or not a readable file: ${pack:-<none>}"
+
+here="$(cd "$(dirname "$0")" && pwd)"
+prompt="$here/prompts/$prompt_name"
+[ -f "$prompt" ] && [ -r "$prompt" ] && [ -s "$prompt" ] || die "cannot read $prompt"
+
+limit="${DUAL_REVIEW_TIMEOUT:-540}"
+case "$limit" in
+  ''|*[!0-9]*) die "DUAL_REVIEW_TIMEOUT must be a number of seconds" ;;
+esac
+
+command -v codex >/dev/null || die "codex is not installed (see README.md)"
+command -v agy >/dev/null || die "agy is not installed (see README.md)"
+
+# Both must be signed in. Never review with one reviewer and call it done.
+codex_status="$(codex login status 2>&1)"
+case "$codex_status" in
+  *"Logged in"*) ;;
+  *) die "codex is not signed in. Run: codex login" ;;
+esac
+case "$(agy login --status 2>&1)" in
+  *"Signed in"*) ;;
+  *) die "agy is not signed in. Run: agy login" ;;
+esac
+
+# Codex model: the stronger one on a ChatGPT subscription, the cheaper one on an API key.
+if [ -n "${CODEX_MODEL:-}" ]; then
+  codex_model="$CODEX_MODEL"
+else
+  case "$codex_status" in
+    *ChatGPT*) codex_model="gpt-6.3-astra" ;;
+    *)         codex_model="gpt-6.2-sol" ;;
+  esac
+fi
+
+# The whole prompt reaches Gemini as one command argument, so it has a size limit.
+size="$(cat "$prompt" "$pack" | wc -c | tr -d ' ')"
+[ "$size" -le 120000 ] ||
+  die "the review is $size bytes; the limit is 120000. Split the change into smaller reviews."
+
+# Answers go in one temp folder; the repo copy goes in another, so a reviewer browsing
+# its folder does not sit next to the other reviewer's answer.
+out="$(mktemp -d "${TMPDIR:-/tmp}/dual-review.XXXXXX")" || die "cannot make a temp folder"
+work="$(mktemp -d "${TMPDIR:-/tmp}/dual-review-copy.XXXXXX")" || die "cannot make a temp folder"
+
+codex_pid=""
+gemini_pid=""
+watchdog_pid=""
+stop_watchdog() {
+  # Killing its sleep first makes the watchdog stop without firing.
+  if [ -n "$watchdog_pid" ]; then
+    pkill -P "$watchdog_pid" 2>/dev/null
+    kill "$watchdog_pid" 2>/dev/null
+    wait "$watchdog_pid" 2>/dev/null
+    watchdog_pid=""
+  fi
+}
+cleanup() {
+  stop_watchdog
+  [ -n "$codex_pid" ] && kill "$codex_pid" 2>/dev/null
+  [ -n "$gemini_pid" ] && kill "$gemini_pid" 2>/dev/null
+  rm -rf "$work" "$out/files.list"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+full="$out/input.md"
+cat "$prompt" "$pack" > "$full" || die "could not read the prompt or the pack file"
+
+# Copy what git tracks plus new files it does not ignore, as they are on disk right now.
+if root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  (
+    set -o pipefail
+    cd "$root" || exit 1
+    prev=""
+    git ls-files -z -co --exclude-standard |
+      while IFS= read -r -d '' f; do
+        # A file in a merge conflict is listed once per version.
+        if [ "$f" = "$prev" ]; then continue; fi
+        prev="$f"
+        # Env files stay out even when tracked, unless they are clearly templates.
+        case "${f##*/}" in
+          .[eE][nN][vV]|.[eE][nN][vV].*|.[eE][nN][vV][rR][cC])
+            case "$f" in
+              *.[eE][xX][aA][mM][pP][lL][eE]|*.[sS][aA][mM][pP][lL][eE]|*.[tT][eE][mM][pP][lL][aA][tT][eE]) ;;
+              *) continue ;;
+            esac ;;
+        esac
+        # No symlinks, in the name or in any folder above it: one could lead outside the repo.
+        p="$f"
+        linked=0
+        while :; do
+          if [ -L "$p" ]; then linked=1; break; fi
+          case "$p" in
+            */*) p="${p%/*}" ;;
+            *)   break ;;
+          esac
+        done
+        if [ "$linked" -eq 0 ] && [ -f "$f" ]; then
+          printf './%s\0' "$f"
+        fi
+      done > "$out/files.list" || exit 1
+    [ -s "$out/files.list" ] || exit 0
+    tar -cf - --null -T "$out/files.list" | tar -xf - -C "$work"
+  ) || die "could not copy the repo for the reviewers"
+else
+  echo "dual-review: not inside a git repo, so the reviewers see only the pack file." >&2
+fi
+
+# Gemini's rules for this run only: no file writes, and a short list of read-only commands.
+# accept-edits is the mode where commands are checked against this list; the deny rules
+# block the edits that mode would otherwise accept.
+agy_rules='{"permissions":{"deny":["write_file(*)","edit_file(*)"],"allow":["command(grep)","command(ls)","command(cat)","command(head)","command(tail)","command(wc)"]}}'
+
+(
+  cd "$work" &&
+  exec codex exec --skip-git-repo-check -s read-only -m "$codex_model" \
+    -c model_reasoning_effort=medium - < "$full" > "$out/codex.txt" 2> "$out/codex.err"
+) &
+codex_pid=$!
+(
+  cd "$work" &&
+  exec agy --mode accept-edits --settings "$agy_rules" --print-timeout "${limit}s" \
+    -p "$(cat "$full")" > "$out/gemini.txt" 2> "$out/gemini.err"
+) &
+gemini_pid=$!
+# Codex has no timeout of its own: stop it at the limit, and force it 5 seconds later.
+( sleep "$limit" && kill "$codex_pid" && sleep 5 && kill -9 "$codex_pid" ) 2>/dev/null &
+watchdog_pid=$!
+
+wait "$codex_pid";  codex_exit=$?;  codex_pid=""
+stop_watchdog
+wait "$gemini_pid"; gemini_exit=$?; gemini_pid=""
+
+failed=0
+report() {
+  # name, exit code, answer file, error file
+  if [ "$2" -eq 143 ] || [ "$2" -eq 137 ]; then
+    echo "$1: FAILED (stopped after running past ${limit}s). Details: $4"; failed=1
+  elif [ "$2" -ne 0 ]; then
+    echo "$1: FAILED (exit code $2). Details: $4"; failed=1
+  elif ! grep -q '[^[:space:]]' "$3" 2>/dev/null; then
+    echo "$1: FAILED (empty answer). Details: $4"; failed=1
+  else
+    echo "$1: ok -> $3"
+  fi
+}
+report "codex ($codex_model)" "$codex_exit" "$out/codex.txt" "$out/codex.err"
+report "gemini" "$gemini_exit" "$out/gemini.txt" "$out/gemini.err"
+
+if [ "$failed" -ne 0 ]; then
+  echo "dual-review: a reviewer failed, so this is NOT a completed review. Run it again or tell the owner." >&2
+  exit 1
+fi

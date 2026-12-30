@@ -19,10 +19,12 @@ Claude Code is good at building. It is less good at spotting its own mistakes, t
 
 ## How it works
 
-- **Plan review, one round.** Before you approve a plan, both reviewers read it and answer: wrong assumptions, a simpler way, risks, what to verify, and interface ideas.
-- **Code review, two rounds at most.** Before a push or a deploy, both reviewers read the change and flag issues as high, medium or low. Claude decides which to fix, because it has the most context, and tells you what it accepted, what it rejected and why. A second round gives a thumbs up or down on the fixes. Anything still unresolved goes to you, never to a third round.
+- **Plan review, one round.** Before you approve a plan, both reviewers read it and answer: wrong assumptions, a simpler way, risks, what to verify, and interface ideas. Interface ideas cover anything a person sees: layout, flow, wording, how a screen could look.
+- **Code review, two rounds at most.** Once per deploy, both reviewers read the whole change and flag issues as high, medium or low. Claude decides which to fix, because it has the most context, and tells you what it accepted, what it rejected and why. A second round gives a thumbs up or down on the fixes. Anything still unresolved goes to you, never to a third round.
 - **Independent.** The reviewers run at the same time and never see each other's answers. An issue both raise on their own is worth extra attention.
-- **Working on a copy.** The reviewers get a throwaway copy of your repo, without anything git ignores and without `.env` files. What they do in the copy never reaches your real files.
+- **Working on a copy.** The reviewers get a throwaway copy of your repo, without anything git ignores and without `.env` files. What they do in the copy never reaches your real files. They can only read and search it (`grep`, `ls`, `cat`, `head`, `tail`, `wc`). The copy has no git history, so Claude puts any history that matters in the pack.
+- **The reason first.** Before sending anything, Claude writes down what is changing and why, the tradeoffs, and what it is unsure about. Writing that note surfaces about a third of the bugs before any review runs.
+- **One code review per deploy, not per chat or per commit.** Each chat commits to its own branch without a review. The chat that ships merges every ready branch and runs one review of the whole change, which gives the reviewers a fuller picture and spends far less of the subscriptions.
 
 ## Setup
 
@@ -83,7 +85,8 @@ The first word is `plan`, `code`, `round2` or `ask`. The pack file is a plain te
 ## Models
 
 - Codex: `gpt-6.3-astra` when signed in with a ChatGPT subscription, `gpt-6.2-sol` when signed in with an API key (about a quarter of the cost per use). Set `CODEX_MODEL=<name>` to choose another.
-- Gemini: whatever `agy` uses by default.
+- Gemini: whatever model `agy` uses by default.
+- Effort: both run at high for a plan review and at medium for code reviews, second rounds and follow-up questions, which takes about half the time and allowance.
 
 ## What gets sent where
 

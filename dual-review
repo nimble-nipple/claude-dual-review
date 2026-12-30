@@ -18,10 +18,10 @@ die() { echo "dual-review: $*" >&2; exit 2; }
 mode="${1:-}"
 pack="${2:-}"
 case "$mode" in
-  plan)   prompt_name="plan-review.md" ;;
-  code)   prompt_name="code-review.md" ;;
-  round2) prompt_name="round-two.md" ;;
-  ask)    prompt_name="ask.md" ;;
+  plan)   prompt_name="plan-review.md"; effort="high" ;;
+  code)   prompt_name="code-review.md"; effort="medium" ;;
+  round2) prompt_name="round-two.md";   effort="medium" ;;
+  ask)    prompt_name="ask.md";         effort="medium" ;;
   *)      die "usage: dual-review plan|code|round2|ask <pack-file>" ;;
 esac
 [ -n "$pack" ] && [ -f "$pack" ] && [ -r "$pack" ] && [ -s "$pack" ] ||
@@ -50,6 +50,8 @@ case "$(agy login --status 2>&1)" in
   *) die "agy is not signed in. Run: agy login" ;;
 esac
 
+# Effort (owner, 2026-12-30), the same for both reviewers: high for a plan, medium for code,
+# round two and a follow-up question. Medium takes about half the time and allowance.
 # Codex model: the stronger one on a ChatGPT subscription, the cheaper one on an API key.
 if [ -n "${CODEX_MODEL:-}" ]; then
   codex_model="$CODEX_MODEL"
@@ -142,12 +144,12 @@ agy_rules='{"permissions":{"deny":["write_file(*)","edit_file(*)"],"allow":["com
 (
   cd "$work" &&
   exec codex exec --skip-git-repo-check -s read-only -m "$codex_model" \
-    -c model_reasoning_effort=medium - < "$full" > "$out/codex.txt" 2> "$out/codex.err"
+    -c model_reasoning_effort="$effort" - < "$full" > "$out/codex.txt" 2> "$out/codex.err"
 ) &
 codex_pid=$!
 (
   cd "$work" &&
-  exec agy --mode accept-edits --settings "$agy_rules" --print-timeout "${limit}s" \
+  exec agy --mode accept-edits --effort "$effort" --settings "$agy_rules" --print-timeout "${limit}s" \
     -p "$(cat "$full")" > "$out/gemini.txt" 2> "$out/gemini.err"
 ) &
 gemini_pid=$!

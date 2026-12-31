@@ -24,7 +24,7 @@ Claude Code is good at building. It is less good at spotting its own mistakes, t
 - **Independent.** The reviewers run at the same time and never see each other's answers. An issue both raise on their own is worth extra attention.
 - **Working on a copy.** The reviewers get a throwaway copy of your repo, without anything git ignores and without `.env` files. What they do in the copy never reaches your real files. They can only read and search it (`grep`, `ls`, `cat`, `head`, `tail`, `wc`). The copy has no git history, so Claude puts any history that matters in the pack.
 - **The reason first.** Before sending anything, Claude writes down what is changing and why, the tradeoffs, and what it is unsure about. Writing that note surfaces about a third of the bugs before any review runs.
-- **One code review per deploy, not per chat or per commit.** Each chat commits to its own branch without a review. The chat that ships merges every ready branch and runs one review of the whole change, which gives the reviewers a fuller picture and spends far less of the subscriptions.
+- **One code review per deploy, not per commit.** Each chat commits to its own branch without a review, then ships its own work: it merges the main branch, runs one review of its whole change, fixes what comes back and deploys. One chat deploys at a time.
 
 ## Setup
 

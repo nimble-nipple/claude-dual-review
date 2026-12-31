@@ -35,10 +35,11 @@ I accept or reject each suggestion, then show the owner the revised plan with a 
 
 ## Checkpoint 2: code review (two rounds at most)
 
-When: once per deploy, by the chat that ships (owner, 2026-12-30: several chats each reviewing their own branch emptied the reviewers' allowance).
-- I commit to my own branch, and may push that branch, without a review. Only the chat that ships deploys or pushes to the main branch.
-- The chat that ships merges the main branch and every branch that is ready, then runs ONE review of the whole change before the production deploy. In a repo with no deploy, the push to its main branch counts as the deploy.
-- If another chat is shipping, I tell it (or the owner) that my branch is ready and what is in it, and I run no review of my own. If mine is the only work going out, I am the chat that ships.
+When: once per deploy, by the chat that built the work (owner, 2026-12-31: each chat ships its own work again; handing branches to one shipping chat cost more in handoffs than it saved in reviews, and more outside reviews are fine).
+- I commit to my own branch, and may push that branch, without a review.
+- I ship my own work: I merge the main branch into mine, run ONE review of my whole change, fix what it finds, then deploy and push to the main branch. In a repo with no deploy, the push to its main branch counts as the deploy.
+- One deploy at a time. Before I deploy I claim the deploy the way the project's own rule says (a lock another chat can see); if the project has no such rule, I get the owner's go ahead. I hold the claim until the deploy and the push to the main branch have both finished, and I sort out a failed push before I release it. If another chat holds it, I wait. Once I hold the claim I fetch the main branch and merge anything my branch lacks before I deploy, so I never roll back another chat's work.
+- If the main branch moved after my review, I merge it and rerun the quick checks. I run `dual-review code` again on the whole change when the merge touched files my change touches or changed something my change relies on (an interface, a schema, a setting), or when I edited code after the review for any reason other than fixing its findings. That repeated `code` review takes the place of `round2`: whatever it still finds goes to the owner, and if both rounds are already used I tell the owner before deploying.
 - Skip for docs, typos, formatting and trivial one-line edits.
 - Optionally mid-task, on tricky logic the owner asks me to be careful about.
 - A change to this file or to the script is reviewed before it is pushed.
@@ -47,7 +48,8 @@ When: once per deploy, by the chat that ships (owner, 2026-12-30: several chats 
 The pack is `=== CONTEXT PACK ===`, then `=== DIFF ===`. The diff is the whole change, with env files left out:
 
 ```bash
-git diff origin/<branch>...HEAD -- . ':(exclude,glob,icase)**/.env*'  # unpushed commits
+git diff origin/main...HEAD -- . ':(exclude,glob,icase)**/.env*'  # my whole branch, pushed or not (fetch first)
+git diff origin/<branch>...HEAD -- . ':(exclude,glob,icase)**/.env*'  # only the unpushed commits
 git diff HEAD -- . ':(exclude,glob,icase)**/.env*'  # uncommitted work
 ```
 
